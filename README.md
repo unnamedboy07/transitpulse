@@ -9,7 +9,7 @@ and a dark-mode transit control center with a city-wide Bengaluru BMTC replica.
 python -m venv .venv && source .venv/bin/activate     # (Windows: .venv\Scripts\activate)
 pip install -r requirements.txt
 uvicorn backend.main:app --reload                      # → http://127.0.0.1:8000
-pytest -q                                              # 58 tests
+pytest -q                                              # 59 tests
 ```
 
 ---
@@ -90,21 +90,21 @@ microseconds. The requirement is < 15 ms.
 backend/
   engine.py      pure BFS engine, custom-network parser, stress generator + benchmark
   bmtc_data.py   82 stops (8 BBMP zones) on a 1200×1000 canvas + 52 routes in 5 tiers
-  presets.py     preset loader / network registry / auto-layout for unseen networks
+  presets.py     Full BMTC preset loader / network registry / auto-layout for judge-imported networks
   main.py        FastAPI: /api/presets /api/network /api/query /api/benchmark, serves the UI
 static/index.html  Tailwind + vanilla JS dashboard with zoomable SVG map
-tests/test_engine.py   58 pytest tests
+tests/test_engine.py   59 pytest tests
 ```
 
 ### REST API
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/presets` | Preset list with index stats, scenarios, sample queries |
+| `GET /api/presets` | The Full Bengaluru BMTC preset with index stats, scenarios, sample queries |
 | `GET /api/network?id=bmtc` | Drawable network (stops + coords, routes, tiers, backdrop) |
 | `POST /api/network` `{text}` | Import a custom network (text or JSON); index built once, returns an id |
 | `POST /api/query` `{network_id, source, destination, inactive_routes}` | Minimum-bus journey |
-| `GET /api/benchmark?queries=300&network_id=stress` | Timing stats; `&routes=400&appearances=40000` builds a fresh synthetic network |
+| `GET /api/benchmark?queries=300` | Timing stats on a freshly generated 400-route / 40,000-appearance network (or `&network_id=bmtc`, `&routes=..&appearances=..`) |
 
 Interactive docs at `/docs`.
 
@@ -154,16 +154,15 @@ or JSON: `{"R1": ["A","B"], "R2": ["B","C"]}`, `{"routes": {...}}`, `[{"name":"R
 3. **Disruption** — click **Central Silk Board Gridlock**. KIA-8, 500D, V-500D and 500A turn dashed red;
    the card now says **2 buses** (500CA → KIA-10 at KR Puram) with an *Impact: 1 → 2 buses* banner.
 4. **Toggle live** — search `KIA` in the closure list and flip routes; the journey recomputes instantly.
-5. **Min-buses vs. min-stops** — load *Min-Buses vs. Min-Stops Trap*, query `Start → End`: the **9-hop 1-bus**
-   scenic route beats the 2-hop 2-bus shortcut. Click *Close LONG-EXPRESS* to see the fallback.
-6. **Edge cases** — query `MG Road → MG Road` (0 buses). Type a nonsense stop (no journey, structured message).
-   On *Hackathon Example*, query `A → G`, then close `R2` (*No valid journey exists*).
+5. **Edge cases** — query `MG Road → MG Road` (0 buses). Type a nonsense stop (structured "No valid journey
+   exists"). Close `378` and query `Dommasandra → Majestic (KBS)` to show a stop severed by a suspension.
+6. **Min-buses vs. min-stops** — paste into *Judge live input*: `LONG: Start, S1, S2, S3, S4, S5, End` /
+   `SH1: Start, Hub` / `SH2: Hub, End`, query `Start → End`: the 1-bus long route beats the 2-hop 2-bus shortcut.
 7. **Unseen network** — paste the judge's own routes into *Judge live input* → *Load custom network* and
    query any pair; the engine indexes once, answers instantly, and auto-lays out a map.
-8. **Scale** — load the **400-Route / 40,000-Stop Stress Test**, click **⚡ Benchmark engine**
-   (avg ≈ 0.4 ms, max a few ms vs. the 15 ms budget), then query `Stop 0000 → Island 030` — a disconnected
-   island that forces a full sweep of the entire mainland, still ≈ 2 ms.
-9. **Proof** — `pytest -q`: 58 tests incl. a brute-force oracle on 900 random networks/queries.
+8. **Scale** — click **⚡ 400-route / 40k-stop benchmark** (avg well under 1 ms, max a few ms vs. the 15 ms
+   budget; the synthetic network includes a disconnected island that forces full-sweep worst cases).
+9. **Proof** — `pytest -q`: 59 tests incl. a brute-force oracle on 900 random network queries.
 
 ---
 

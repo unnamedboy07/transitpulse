@@ -74,6 +74,16 @@ def brute_force_min_buses(routes, src, dst, inactive=()):
     return -1
 
 
+TRAP = {"LONG-EXPRESS": ["Start"] + [f"Scenic {i}" for i in range(1, 9)] + ["End"],
+        "SHORT-1": ["Start", "Hub"], "SHORT-2": ["Hub", "End"]}
+
+
+@pytest.fixture(scope="module")
+def stress():
+    """400 routes / 40,000 stop appearances (+ a disconnected island) - built once."""
+    return TransitEngine(generate_stress_network(400, 40_000, num_stops=4_000, seed=42))
+
+
 @pytest.fixture(scope="module")
 def hack():
     return TransitEngine(HACK)
@@ -201,11 +211,11 @@ def test_inactive_routes_are_bypassed_for_an_alternative():
 
 
 def test_min_buses_beats_min_stops_trap():
-    spec = get_registry().get("trap")
-    res = spec.engine.query("Start", "End")
+    eng = TransitEngine(TRAP)
+    res = eng.query("Start", "End")
     assert res["buses"] == 1 and res["routes"] == ["LONG-EXPRESS"]
     assert res["legs"][0]["hops"] == 9                   # 9 hops by 1 bus beats 2 hops by 2 buses
-    res2 = spec.engine.query("Start", "End", ["LONG-EXPRESS"])
+    res2 = eng.query("Start", "End", ["LONG-EXPRESS"])
     assert res2["buses"] == 2 and res2["routes"] == ["SHORT-1", "SHORT-2"] and res2["transfers"] == ["Hub"]
 
 
@@ -427,13 +437,13 @@ def test_stress_network_has_exact_scale():
     assert generate_stress_network(400, 40_000) == net               # deterministic
 
 
-def test_stress_preset_index_scale():
-    st = get_registry().get("stress").engine.stats()
+def test_stress_index_scale(stress):
+    st = stress.stats()
     assert st["routes"] == 400 and st["appearances"] == 40_000
 
 
-def test_400_routes_40000_stops_every_query_under_15ms():
-    eng = get_registry().get("stress").engine
+def test_400_routes_40000_stops_every_query_under_15ms(stress):
+    eng = stress
     gc.collect()
     res = benchmark(eng, queries=400, seed=11)
     assert res["max_ms"] < 15, res
@@ -441,17 +451,17 @@ def test_400_routes_40000_stops_every_query_under_15ms():
     assert res["index"]["appearances"] == 40_000
 
 
-def test_full_sweep_worst_case_under_15ms():
+def test_full_sweep_worst_case_under_15ms(stress):
     """Unreachable destination: BFS must expand the entire main component."""
-    eng = get_registry().get("stress").engine
+    eng = stress
     res = eng.query("Stop 0000", "Island 030")
     assert res["buses"] == -1 and res["reason"] == "disconnected"
     assert res["stats"]["stops_expanded"] >= 3000          # genuinely swept the mainland
     assert min(eng.query("Stop 0000", "Island 030")["execution_ms"] for _ in range(5)) < 15
 
 
-def test_stress_with_heavy_suspensions_under_15ms():
-    eng = get_registry().get("stress").engine
+def test_stress_with_heavy_suspensions_under_15ms(stress):
+    eng = stress
     res = benchmark(eng, queries=200, seed=5, inactive_fraction=0.3)
     assert res["max_ms"] < 15, res
 
@@ -469,14 +479,11 @@ def test_api_serves_dashboard(client):
     assert r.status_code == 200 and "TransitPulse" in r.text
 
 
-def test_api_presets(client):
+def test_api_presets_only_full_bmtc(client):
     data = client.get("/api/presets").json()["presets"]
-    ids = [p["id"] for p in data]
-    assert ids == ["bmtc", "hackathon", "trap", "stress"]
-    by = {p["id"]: p for p in data}
-    assert by["bmtc"]["stats"]["stops"] >= 75 and by["bmtc"]["stats"]["routes"] >= 48
-    assert by["stress"]["stats"]["routes"] == 400 and by["stress"]["stats"]["appearances"] == 40_000
-    assert len(by["bmtc"]["scenarios"]) == 3
+    assert [p["id"] for p in data] == ["bmtc"]
+    p = data[0]
+    assert p["stats"]["stops"] >= 75 and p["stats"]["routes"] >= 48 and len(p["scenarios"]) == 3
 
 
 def test_api_network_payload(client):
@@ -484,18 +491,19 @@ def test_api_network_payload(client):
     assert net["render_mode"] == "full" and len(net["routes"]) >= 48 and len(net["stops"]) >= 75
     assert {t["id"] for t in net["tiers"]} == {"KIA", "500-ORR", "Vajra", "Big-10", "Feeder"}
     assert all(r["stops"] for r in net["routes"]) and net["backdrop"]["landmarks"]
-    lite = client.get("/api/network", params={"id": "stress"}).json()
-    assert lite["render_mode"] == "lite" and lite["routes"][0]["stops"] is None
+    assert client.get("/api/network", params={"id": "stress"}).status_code == 404   # presets removed
     assert client.get("/api/network", params={"id": "nope"}).status_code == 404
 
 
 def test_api_query_variants(client):
-    q = lambda **kw: client.post("/api/query", json={"network_id": "hackathon", **kw}).json()
-    ok = q(source="A", destination="G")
-    assert ok["buses"] == 2 and ok["routes"] == ["R1", "R2"] and ok["transfers"] == ["D"]
-    assert q(source="A", destination="A")["buses"] == 0
-    assert q(source="A", destination="G", inactive_routes=["R2"])["buses"] == -1
-    bad = q(source="A", destination="Mars")
+    q = lambda **kw: client.post("/api/query", json={"network_id": "bmtc", **kw}).json()
+    ok = q(source="Central Silk Board", destination="KIA Airport")
+    assert ok["buses"] == 1 and ok["routes"] == ["KIA-8"]
+    assert q(source="MG Road", destination="MG Road")["buses"] == 0
+    closed = q(source="Central Silk Board", destination="KIA Airport", inactive_routes=bmtc_data.SCENARIOS[0]["close"])
+    assert closed["buses"] == 2 and not set(closed["routes"]) & set(bmtc_data.SCENARIOS[0]["close"])
+    assert q(source="Dommasandra", destination="MG Road", inactive_routes=["378"])["buses"] == -1
+    bad = q(source="Central Silk Board", destination="Mars")
     assert bad["buses"] == -1 and "No valid journey exists" in bad["message"]
     assert client.post("/api/query", json={"network_id": "zzz", "source": "A", "destination": "B"}).status_code == 404
     assert client.post("/api/query", json={"source": "A"}).status_code == 422
@@ -515,6 +523,12 @@ def test_api_custom_network_import_and_query(client):
     assert js.status_code == 200
 
 
+def test_api_large_custom_network_uses_lite_render(client):
+    lines = "\n".join(f"R{i}: " + ", ".join(f"s{(i * 7 + k) % 300}" for k in range(20)) for i in range(160))
+    net = client.post("/api/network", json={"text": lines}).json()
+    assert net["render_mode"] == "lite" and net["routes"][0]["stops"] is None
+
+
 def test_api_large_custom_network(client):
     lines = "\n".join(f"R{i}: " + ", ".join(f"s{(i * 7 + k) % 300}" for k in range(20)) for i in range(60))
     r = client.post("/api/network", json={"text": lines})
@@ -522,7 +536,10 @@ def test_api_large_custom_network(client):
 
 
 def test_api_benchmark(client):
-    r = client.get("/api/benchmark", params={"queries": 100}).json()
+    r = client.get("/api/benchmark", params={"queries": 100}).json()      # default: 400 routes / 40k
+    assert r["index"]["appearances"] == 40_000
+    b = client.get("/api/benchmark", params={"queries": 100, "network_id": "bmtc"}).json()
+    assert b["passed"] and b["index"]["routes"] == 52
     assert r["passed"] and r["index"]["routes"] == 400 and r["max_ms"] < 15
     g = client.get("/api/benchmark", params={"queries": 50, "routes": 400, "appearances": 40000}).json()
     assert g["index"]["appearances"] == 40000 and g["passed"]
