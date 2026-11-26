@@ -83,10 +83,11 @@
     <h2 class="text-[11px] font-semibold uppercase tracking-widest text-slate-500 mb-2">1 · Network loader</h2>
     <div id="presets" class="space-y-2"></div>
     <div id="net-stats" class="grid grid-cols-4 gap-1.5 mt-3 text-center"></div>
-    <div class="mt-2 flex items-center gap-2">
-      <button id="bench-btn" class="btn pill !text-cyan-300 !border-cyan-800">⚡ Benchmark engine</button>
-      <span id="bench-out" class="text-[11px] text-slate-400"></span>
+    <div class="mt-2 flex flex-wrap items-center gap-2">
+      <button id="bench-btn" class="btn pill !text-cyan-300 !border-cyan-800">⚡ Benchmark this network</button>
+      <button id="bench-stress" class="btn pill !text-cyan-300 !border-cyan-800">⚡ 400-route / 40k-stop benchmark</button>
     </div>
+    <div id="bench-out" class="text-[11px] text-slate-400 mt-1.5 leading-4"></div>
   </section>
 
   <section>
@@ -306,13 +307,15 @@ $('#import-btn').onclick = async () => {
     await loadNetwork(payload.id, payload);
   } catch (ex) { err.textContent = '⚠ ' + ex.message; err.classList.remove('hidden'); }
 };
-$('#bench-btn').onclick = async () => {
+async function runBench(url, label) {
   const out = $('#bench-out'); out.textContent = 'running…';
   try {
-    const b = await api(`/api/benchmark?network_id=${encodeURIComponent(S.net.id)}&queries=300`);
-    out.innerHTML = `avg <b class="text-emerald-300">${fmtMs(b.avg_ms)}</b> · p95 <b class="text-emerald-300">${fmtMs(b.p95_ms)}</b> · max <b class="${b.passed ? 'text-emerald-300' : 'text-rose-400'}">${fmtMs(b.max_ms)}</b> ms ${b.passed ? '✓ &lt;15ms' : '✗'}`;
+    const b = await api(url);
+    out.innerHTML = `<span class="text-slate-500">${label} · ${b.index.routes} routes · ${b.index.appearances.toLocaleString()} appearances ·</span> avg <b class="text-emerald-300">${fmtMs(b.avg_ms)}</b> · p95 <b class="text-emerald-300">${fmtMs(b.p95_ms)}</b> · max <b class="${b.passed ? 'text-emerald-300' : 'text-rose-400'}">${fmtMs(b.max_ms)}</b> ms ${b.passed ? '✓ &lt;15ms' : '✗'}`;
   } catch (ex) { out.textContent = ex.message; }
-};
+}
+$('#bench-btn').onclick = () => runBench(`/api/benchmark?network_id=${encodeURIComponent(S.net.id)}&queries=300`, 'this network');
+$('#bench-stress').onclick = () => runBench('/api/benchmark?queries=300&routes=400&appearances=40000', 'synthetic stress');
 
 /* ------------------------------------------------------------------ combos */
 function setupCombo(id, key) {

@@ -78,16 +78,16 @@ def run_query(req: QueryRequest):
 @app.get("/api/benchmark")
 def run_benchmark(
     queries: int = Query(300, ge=1, le=5000),
-    network_id: str = Query("stress"),
+    network_id: Optional[str] = Query(None, description="preset/custom id; omit for the 400-route / 40,000-appearance stress network"),
     routes: Optional[int] = Query(None, ge=2, le=5000, description="generate a fresh network"),
     appearances: Optional[int] = Query(None, ge=2, le=500_000),
     inactive_fraction: float = Query(0.0, ge=0.0, le=0.9),
 ):
     """Benchmark the engine. With ``routes``/``appearances`` a new synthetic network is
     generated and indexed first (its build time is reported separately from query time)."""
-    if routes is not None or appearances is not None:
+    if network_id is None or routes is not None or appearances is not None:
         r = routes or 400
-        a = appearances or r * 100
+        a = appearances or (40_000 if routes is None else r * 100)
         if a < r:
             raise HTTPException(status_code=422, detail="appearances must be >= routes")
         net = generate_stress_network(r, a, num_stops=max(100, min(a // 10, 20_000)))
