@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TransitPulse — Bengaluru BMTC Journey Control Center</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = { theme: { extend: { fontFamily: { mono: ['ui-monospace','SFMono-Regular','Menlo','monospace'] } } } };
+</script>
+<style>
+  html, body { background:#020617; color:#e2e8f0; }
+  body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background:#1e293b; border-radius: 8px; }
+  ::-webkit-scrollbar-thumb:hover { background:#334155; }
+  .panel { background: linear-gradient(180deg, rgba(15,23,42,.92), rgba(2,6,23,.96)); }
+  .card { background: rgba(15,23,42,.7); border:1px solid rgba(51,65,85,.6); border-radius: .75rem; }
+  .btn { transition: all .15s; }
+  .btn:hover { transform: translateY(-1px); }
+  .pill { border:1px solid #334155; border-radius: 999px; padding: .15rem .65rem; font-size:.7rem; cursor:pointer; color:#94a3b8; transition:.15s; white-space:nowrap; }
+  .pill:hover { border-color:#22d3ee; color:#e2e8f0; }
+  .pill.on { background:#0e7490; border-color:#22d3ee; color:#fff; }
+  .switch { width:2.4rem; height:1.25rem; border-radius:999px; background:#334155; position:relative; transition:.15s; flex:none; }
+  .switch::after { content:''; position:absolute; top:2px; left:2px; width:calc(1.25rem - 4px); height:calc(1.25rem - 4px); border-radius:50%; background:#e2e8f0; transition:.15s; }
+  .switch.on { background:#059669; }
+  .switch.on::after { left: calc(100% - 1.25rem + 2px); }
+  .combo-list div { padding:.4rem .7rem; cursor:pointer; font-size:.8rem; }
+  .combo-list div:hover, .combo-list div.sel { background:#0e7490; }
+
+  /* ---- map ---- */
+  #map { touch-action:none; cursor:grab; user-select:none; }
+  #map.dragging { cursor:grabbing; }
+  .route { fill:none; stroke:var(--c); stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; opacity:.62; vector-effect:non-scaling-stroke; transition:opacity .2s; }
+  .dim .route { opacity:.14; }
+  .route.suspended { stroke:#f87171; stroke-dasharray:6 6; opacity:.5; stroke-width:1.8; }
+  .dim .route.suspended { opacity:.25; }
+  .route.hl { opacity:1 !important; stroke-width:4.5; filter:drop-shadow(0 0 4px var(--c)); }
+  .route.hidden-tier { display:none; }
+  .stop { fill:#0b1220; stroke:#94a3b8; stroke-width:calc(1.4px * var(--inv)); r:calc(var(--rs) * var(--inv)); cursor:pointer; transition:fill .15s; }
+  .stop.hub { fill:#e2e8f0; stroke:#0f172a; }
+  .stop:hover { fill:#22d3ee; stroke:#fff; }
+  .dim .stop:not(.onj) { opacity:.45; }
+  .stop.onj { fill:#fff; stroke:#22d3ee; stroke-width:calc(2px * var(--inv)); }
+  .journey-glow { fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-width:12; opacity:.35; filter:url(#glow); vector-effect:non-scaling-stroke; }
+  .journey-line { fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-width:4.5; vector-effect:non-scaling-stroke; }
+  .journey-flow { fill:none; stroke:#fff; stroke-width:1.6; stroke-dasharray:3 14; stroke-linecap:round; vector-effect:non-scaling-stroke; animation:flow 1s linear infinite; opacity:.9; }
+  @keyframes flow { to { stroke-dashoffset:-17; } }
+  .halo { fill:none; stroke:#fbbf24; stroke-width:calc(2px * var(--inv)); r:calc(8px * var(--inv)); transform-box:fill-box; animation:pulse 1.6s ease-out infinite; pointer-events:none; }
+  .halo.src { stroke:#34d399; } .halo.dst { stroke:#22d3ee; }
+  @keyframes pulse { 0% { r:calc(6px * var(--inv)); opacity:.95; } 100% { r:calc(24px * var(--inv)); opacity:0; } }
+  .halo-core { stroke-width:calc(2.5px * var(--inv)); r:calc(7px * var(--inv)); pointer-events:none; }
+  .lbl { font-size:11px; fill:#cbd5e1; paint-order:stroke; stroke:#020617; stroke-width:3.5px; stroke-linejoin:round; pointer-events:none; }
+  .lbl.hubl { font-size:12px; font-weight:600; fill:#f1f5f9; }
+  .lbl.jl { font-size:12px; font-weight:700; fill:#67e8f9; }
+  .lbl.xfer { fill:#fcd34d; }
+  .bd-text { fill:#fff; font-size:48px; font-weight:800; opacity:.045; letter-spacing:.2em; text-anchor:middle; pointer-events:none; }
+  .bd-lbl { fill:#64748b; font-size:9px; font-style:italic; text-anchor:middle; pointer-events:none; opacity:.8; }
+  .fade-in { animation: fadein .35s ease both; }
+  @keyframes fadein { from { opacity:0; transform:translateY(6px);} to { opacity:1; transform:none; } }
+</style>
+</head>
+<body class="h-full flex flex-col overflow-hidden text-slate-200">
+
+<!-- ============ header ============ -->
+<header class="flex items-center gap-4 px-5 py-2.5 border-b border-slate-800 bg-slate-950/90 flex-none">
+  <div class="flex items-center gap-2.5">
+    <div class="h-8 w-8 rounded-lg bg-gradient-to-br from-cyan-400 to-emerald-400 grid place-items-center text-slate-950 font-black">T</div>
+    <div>
+      <div class="font-bold tracking-tight leading-4">TransitPulse <span class="text-cyan-400">· BMTC Control Center</span></div>
+      <div class="text-[11px] text-slate-500">Problem 10 · The City That Couldn't Find Its Way · minimum-bus route-level BFS</div>
+    </div>
+  </div>
+  <div class="ml-auto flex items-center gap-2 text-xs" id="hdr-stats"></div>
+  <a href="/docs" target="_blank" class="pill">API docs</a>
+</header>
+
+<main class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+
+<!-- ============ LEFT PANEL ============ -->
+<aside class="panel lg:w-80 flex-none lg:overflow-y-auto border-r border-slate-800 p-4 space-y-5">
+  <section>
+    <h2 class="text-[11px] font-semibold uppercase tracking-widest text-slate-500 mb-2">1 · Network loader</h2>
+    <div id="presets" class="space-y-2"></div>
+    <div id="net-stats" class="grid grid-cols-4 gap-1.5 mt-3 text-center"></div>
+    <div class="mt-2 flex items-center gap-2">
+      <button id="bench-btn" class="btn pill !text-cyan-300 !border-cyan-800">⚡ Benchmark engine</button>
+      <span id="bench-out" class="text-[11px] text-slate-400"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2 class="text-[11px] font-semibold uppercase tracking-widest text-slate-500 mb-2">2 · Live disruption scenarios</h2>
+    <div id="scenarios" class="space-y-2"></div>
+    <button id="reactivate" class="btn mt-2 w-full text-xs rounded-lg border border-slate-700 py-1.5 text-slate-300 hover:border-emerald-500 hover:text-emerald-300">↺ Reactivate all routes</button>
+  </section>
+
+  <section>
+    <h2 class="text-[11px] font-semibold uppercase tracking-widest text-slate-500 mb-1">3 · Judge live input — unseen network</h2>
+    <p class="text-[11px] text-slate-500 mb-2">Paste <code class="text-cyan-300">RouteName: Stop1, Stop2, …</code> lines or JSON. The index is built once, then queried repeatedly.</p>
+    <textarea id="import-text" rows="8" spellcheck="false" class="w-full rounded-lg bg-slate-950 border border-slate-700 focus:border-cyan-500 outline-none p-2 font-mono text-xs" placeholder="R1: A, B, C, D&#10;R2: D, E, F"></textarea>
+    <div class="flex gap-2 mt-2">
+      <button id="import-btn" class="btn flex-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-semibold py-1.5">Load custom network</button>
+      <button id="import-sample" class="btn rounded-lg border border-slate-700 text-xs px-3 text-slate-300 hover:border-cyan-500">Sample</button>
+      <button id="import-json" class="btn rounded-lg border border-slate-700 text-xs px-3 text-slate-300 hover:border-cyan-500">JSON</button>
+    </div>
+    <div id="import-err" class="text-xs text-rose-400 mt-2 hidden"></div>
+  </section>
+</aside>
+
+<!-- ============ CENTER PANEL ============ -->
+<section class="panel lg:w-[27rem] flex-none lg:overflow-y-auto border-r border-slate-800 p-4 space-y-4">
+  <div>
+    <h2 class="text-[11px] font-semibold uppercase tracking-widest text-slate-500 mb-2">Route query</h2>
+    <div class="flex items-end gap-2">
+      <div class="flex-1 space-y-2">
+        <div class="relative">
+          <label class="text-[11px] text-emerald-400 font-semibold">FROM</label>
+          <input id="src" autocomplete="off" placeholder="Source stop…" class="w-full rounded-lg bg-slate-950 border border-slate-700 focus:border-emerald-500 outline-none px-3 py-2 text-sm">
+          <div id="src-list" class="combo-list hidden absolute z-30 left-0 right-0 mt-1 rounded-lg bg-slate-900 border border-slate-700 shadow-2xl max-h-64 overflow-y-auto"></div>
+        </div>
+        <div class="relative">
+          <label class="text-[11px] text-cyan-400 font-semibold">TO</label>
+          <input id="dst" autocomplete="off" placeholder="Destination stop…" class="w-full rounded-lg bg-slate-950 border border-slate-700 focus:border-cyan-500 outline-none px-3 py-2 text-sm">
+          <div id="dst-list" class="combo-list hidden absolute z-30 left-0 right-0 mt-1 rounded-lg bg-slate-900 border border-slate-700 shadow-2xl max-h-64 overflow-y-auto"></div>
+        </div>
+      </div>
+      <button id="swap" title="Swap" class="btn mb-0.5 h-10 w-10 rounded-full border border-slate-700 hover:border-cyan-400 text-lg">⇅</button>
+    </div>
+    <div id="samples" class="flex flex-wrap gap-1.5 mt-2"></div>
+  </div>
+
+  <div id="result"></div>
+
+  <div>
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="text-[11px] font-semibold uppercase tracking-widest text-slate-500">Service closures</h2>
+      <span id="closure-count" class="text-[11px] text-slate-400"></span>
+    </div>
+    <input id="route-search" placeholder="Search routes or stops…" class="w-full rounded-lg bg-slate-950 border border-slate-700 focus:border-cyan-500 outline-none px-3 py-1.5 text-sm">
+    <div id="tier-pills" class="flex flex-wrap gap-1.5 mt-2"></div>
+    <div class="flex gap-2 mt-2 text-[11px]">
+      <button id="suspend-shown" class="pill hover:!border-rose-400">Suspend shown</button>
+      <button id="resume-shown" class="pill hover:!border-emerald-400">Resume shown</button>
+    </div>
+    <div id="route-list" class="mt-2 space-y-1 lg:max-h-[26rem] overflow-y-auto pr-1"></div>
+  </div>
+</section>
+
+<!-- ============ RIGHT PANEL (MAP) ============ -->
+<section class="relative flex-1 min-h-[28rem] lg:min-h-0 bg-slate-950" id="map-wrap">
+  <svg id="map" class="absolute inset-0 w-full h-full" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+      <radialGradient id="bg" cx="50%" cy="48%" r="75%"><stop offset="0" stop-color="#0f1b33"/><stop offset="1" stop-color="#020617"/></radialGradient>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#bg)"/>
+    <g id="viewport">
+      <g id="l-backdrop"></g><g id="l-routes"></g><g id="l-journey"></g><g id="l-stops"></g><g id="l-halos"></g>
+    </g>
+    <g id="l-labels"></g>
+  </svg>
+  <div class="absolute top-3 left-3 text-[11px] text-slate-400 bg-slate-950/70 backdrop-blur rounded-lg border border-slate-800 px-3 py-2 pointer-events-none">
+    <div class="font-semibold text-slate-200" id="map-title">Map</div>
+    scroll = zoom · drag = pan · click stop = FROM · shift+click = TO
+  </div>
+  <div class="absolute top-3 right-3 flex flex-col gap-1.5">
+    <button id="z-in" class="btn h-9 w-9 rounded-lg bg-slate-900/90 border border-slate-700 hover:border-cyan-400 text-lg">+</button>
+    <button id="z-out" class="btn h-9 w-9 rounded-lg bg-slate-900/90 border border-slate-700 hover:border-cyan-400 text-lg">−</button>
+    <button id="z-fit" class="btn h-9 px-2 rounded-lg bg-slate-900/90 border border-slate-700 hover:border-cyan-400 text-[11px] font-semibold">Fit / Reset</button>
+    <button id="z-journey" class="btn h-9 px-2 rounded-lg bg-cyan-900/80 border border-cyan-700 hover:border-cyan-300 text-[11px] font-semibold hidden">Fit journey</button>
+  </div>
+  <div class="absolute bottom-3 left-3 bg-slate-950/80 backdrop-blur border border-slate-800 rounded-lg px-3 py-2 text-[11px] max-w-[85%]">
+    <div id="legend" class="flex flex-wrap gap-x-3 gap-y-1"></div>
+    <div class="flex gap-3 mt-1.5 text-slate-400">
+      <span><span class="inline-block w-5 h-[3px] align-middle bg-cyan-400 shadow-[0_0_6px_#22d3ee]"></span> journey</span>
+      <span><span class="inline-block w-5 align-middle border-t-2 border-dashed border-rose-400"></span> suspended</span>
+      <span><span class="inline-block w-2.5 h-2.5 rounded-full align-middle border-2 border-amber-300"></span> transfer</span>
+    </div>
+  </div>
+  <div id="zoom-ind" class="absolute bottom-3 right-3 text-[11px] text-slate-500 pointer-events-none"></div>
+  <div id="tip" class="hidden absolute z-40 pointer-events-none rounded-lg bg-slate-900/95 border border-slate-600 px-3 py-2 text-xs shadow-2xl max-w-xs"></div>
+</section>
+</main>
+
+<script>
+/* =====================================================================
+   TransitPulse UI — vanilla JS
+   ===================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const NS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+  return data;
+}
+const fmtMs = v => v == null ? '–' : (v < 0.1 ? v.toFixed(3) : v < 10 ? v.toFixed(2) : v.toFixed(1));
+
+const S = {
+  presets: [], customs: [], net: null, stopMap: {}, routeMap: {}, stopRoutes: {}, stopNames: [],
+  inactive: new Set(), src: '', dst: '', journey: null, baseline: null,
+  tier: 'All', search: '', hiddenTiers: new Set(),
+  view: { k: 1, tx: 0, ty: 0 }, fitK: 1, hover: null, hubDeg: 3, sortedStops: [],
+  routeEls: {}, stopEls: {}, queryTimer: null, queryToken: 0,
+};
+
+/* ------------------------------------------------------------------ loading */
+async function init() {
+  const { presets } = await api('/api/presets');
+  S.presets = presets;
+  await loadNetwork('bmtc');
+}
+
+async function loadNetwork(id, payload) {
+  const net = payload || await api('/api/network?id=' + encodeURIComponent(id));
+  S.net = net;
+  S.stopMap = {}; S.routeMap = {}; S.stopRoutes = {};
+  net.stops.forEach(s => S.stopMap[s.name] = s);
+  net.routes.forEach(r => {
+    S.routeMap[r.name] = r;
+    (r.stops || []).forEach(st => (S.stopRoutes[st] = S.stopRoutes[st] || new Set()).add(r.name));
+    r._hay = (r.name + ' ' + r.first + ' ' + r.last + ' ' + (r.stops ? r.stops.join(' ') : '')).toLowerCase();
+  });
+  S.stopNames = net.stops.map(s => s.name).sort((a, b) => a.localeCompare(b));
+  S.sortedStops = [...net.stops].sort((a, b) => b.degree - a.degree || a.name.localeCompare(b.name));
+  const degs = S.sortedStops.map(s => s.degree);
+  S.hubDeg = Math.max(3, degs[Math.min(degs.length - 1, Math.floor(degs.length * 0.12))] || 3);
+  S.inactive = new Set(); S.journey = null; S.baseline = null; S.tier = 'All'; S.search = ''; S.hiddenTiers = new Set();
+  $('#route-search').value = '';
+  const sample = (net.samples && net.samples[0]) || [net.stops[0]?.name || '', net.stops[1]?.name || ''];
+  S.src = sample[0]; S.dst = sample[1];
+  $('#src').value = S.src; $('#dst').value = S.dst;
+  $('#map-title').textContent = net.name;
+  $('#bench-out').textContent = '';
+  renderLeft(); renderRouteControls(); renderSamples(); buildMap(); fitView(false); runQuery();
+}
+
+/* ------------------------------------------------------------------ left panel */
+function renderLeft() {
+  const net = S.net, st = net.stats;
+  $('#hdr-stats').innerHTML = [['routes', st.routes], ['stops', st.stops], ['appearances', st.appearances.toLocaleString()]]
+    .map(([k, v]) => `<span class="rounded-full bg-slate-900 border border-slate-700 px-2.5 py-1"><b class="text-cyan-300">${v}</b> <span class="text-slate-500">${k}</span></span>`).join('')
+    + `<span class="rounded-full bg-slate-900 border border-slate-700 px-2.5 py-1 text-slate-500">index built once in <b class="text-emerald-300">${fmtMs(st.build_ms)} ms</b></span>`;
+  const items = [...S.presets, ...S.customs];
+  $('#presets').innerHTML = items.map(p => {
+    const on = p.id === net.id;
+    return `<button data-id="${esc(p.id)}" class="preset btn w-full text-left rounded-xl border px-3 py-2 ${on ? 'border-cyan-400 bg-cyan-950/40 shadow-[0_0_18px_-6px_#22d3ee]' : 'border-slate-700 bg-slate-900/50 hover:border-slate-500'}">
+      <div class="text-sm font-semibold ${on ? 'text-cyan-200' : ''}">${p.custom ? '🧪 ' : ''}${esc(p.name)}</div>
+      <div class="text-[11px] text-slate-500 leading-4 mt-0.5">${esc(p.description || '')}</div>
+      <div class="text-[10px] text-slate-500 mt-1 font-mono">${p.stats.routes} routes · ${p.stats.stops} stops · ${p.stats.appearances.toLocaleString()} appearances</div></button>`;
+  }).join('');
+  $('#net-stats').innerHTML = [['Routes', st.routes], ['Stops', st.stops], ['Appear.', st.appearances.toLocaleString()], ['Build ms', fmtMs(st.build_ms)]]
+    .map(([k, v]) => `<div class="card py-1.5"><div class="text-sm font-bold text-cyan-300">${v}</div><div class="text-[9px] uppercase tracking-wider text-slate-500">${k}</div></div>`).join('');
+  renderScenarios();
+}
+function renderScenarios() {
+  const sc = S.net.scenarios || [];
+  $('#scenarios').innerHTML = sc.length ? sc.map(s => {
+    const valid = s.close.filter(r => S.routeMap[r]);
+    const active = valid.length && valid.length === S.inactive.size && valid.every(r => S.inactive.has(r));
+    return `<button data-sc="${esc(s.id)}" class="scn btn w-full text-left rounded-xl border px-3 py-2 ${active ? 'border-rose-400 bg-rose-950/40' : 'border-slate-700 bg-slate-900/50 hover:border-rose-500/60'}">
+      <div class="text-sm font-semibold ${active ? 'text-rose-300' : 'text-amber-200'}">⚠ ${esc(s.name)} ${active ? '<span class="text-[10px] ml-1 rounded bg-rose-600 text-white px-1.5 py-0.5 align-middle">ACTIVE</span>' : ''}</div>
+      <div class="text-[11px] text-slate-500">${esc(s.detail)}</div></button>`;
+  }).join('') : '<div class="text-xs text-slate-500">No preset scenarios for this network — use the closure toggles.</div>';
+}
+$('#presets').addEventListener('click', e => {
+  const b = e.target.closest('.preset'); if (!b) return;
+  const custom = S.customs.find(c => c.id === b.dataset.id);
+  custom ? loadNetwork(custom.id, custom.payload) : loadNetwork(b.dataset.id);
+});
+$('#scenarios').addEventListener('click', e => {
+  const b = e.target.closest('.scn'); if (!b) return;
+  const sc = S.net.scenarios.find(s => s.id === b.dataset.sc);
+  S.inactive = new Set(sc.close.filter(r => S.routeMap[r]));
+  afterClosureChange(true);
+});
+$('#reactivate').onclick = () => { S.inactive.clear(); afterClosureChange(true); };
+
+const SAMPLE_TEXT = `# RouteName: Stop1, Stop2, Stop3 ...
+R1: Majestic, Shivajinagar, Hebbal, Yelahanka
+R2: Hebbal, Airport
+R3: Airport, Devanahalli
+R4: Majestic, Hebbal
+Loop-1: Yelahanka, Jakkur, Hebbal, Yelahanka`;
+const SAMPLE_JSON = `{"routes": {
+  "X1": ["Alpha", "Beta", "Gamma"],
+  "X2": ["Gamma", "Delta", "Epsilon"],
+  "X3": ["Beta", "Zeta", "Epsilon"]
+}}`;
+$('#import-sample').onclick = () => $('#import-text').value = SAMPLE_TEXT;
+$('#import-json').onclick = () => $('#import-text').value = SAMPLE_JSON;
+$('#import-btn').onclick = async () => {
+  const err = $('#import-err'); err.classList.add('hidden');
+  try {
+    const payload = await api('/api/network', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: $('#import-text').value, name: 'Custom network #' + (S.customs.length + 1) }) });
+    S.customs.push({ id: payload.id, name: payload.name, description: payload.description, custom: true, stats: payload.stats, payload });
+    await loadNetwork(payload.id, payload);
+  } catch (ex) { err.textContent = '⚠ ' + ex.message; err.classList.remove('hidden'); }
+};
+$('#bench-btn').onclick = async () => {
+  const out = $('#bench-out'); out.textContent = 'running…';
+  try {
+    const b = await api(`/api/benchmark?network_id=${encodeURIComponent(S.net.id)}&queries=300`);
+    out.innerHTML = `avg <b class="text-emerald-300">${fmtMs(b.avg_ms)}</b> · p95 <b class="text-emerald-300">${fmtMs(b.p95_ms)}</b> · max <b class="${b.passed ? 'text-emerald-300' : 'text-rose-400'}">${fmtMs(b.max_ms)}</b> ms ${b.passed ? '✓ &lt;15ms' : '✗'}`;
+  } catch (ex) { out.textContent = ex.message; }
+};
+
+/* ------------------------------------------------------------------ combos */
+function setupCombo(id, key) {
+  const input = $('#' + id), list = $('#' + id + '-list');
+  let items = [], sel = -1;
+  const show = () => {
+    const q = input.value.trim().toLowerCase();
+    const starts = [], contains = [];
+    for (const n of S.stopNames) {
+      const l = n.toLowerCase();
+      if (!q || l.startsWith(q)) starts.push(n); else if (l.includes(q)) contains.push(n);
+      if (starts.length >= 60) break;
+    }
+    items = starts.concat(contains).slice(0, 40); sel = -1;
+    list.innerHTML = items.map((n, i) => `<div data-i="${i}">${esc(n)}</div>`).join('') || '<div class="text-slate-500">No matching stop</div>';
+    list.classList.remove('hidden');
+  };
+  const pick = n => { input.value = n; S[key] = n; list.classList.add('hidden'); scheduleQuery(0); };
+  input.addEventListener('focus', () => { input.select(); show(); });
+  input.addEventListener('input', () => { S[key] = input.value; show(); scheduleQuery(450); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      [...list.children].forEach((c, i) => c.classList.toggle('sel', i === sel));
+      list.children[sel]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (items.length && (sel >= 0 || !S.stopMap[input.value])) pick(items[Math.max(sel, 0)]);
+      else { list.classList.add('hidden'); scheduleQuery(0); }
+    } else if (e.key === 'Escape') list.classList.add('hidden');
+  });
+  list.addEventListener('mousedown', e => { const d = e.target.closest('[data-i]'); if (d) { e.preventDefault(); pick(items[+d.dataset.i]); } });
+  input.addEventListener('blur', () => setTimeout(() => list.classList.add('hidden'), 120));
+}
+setupCombo('src', 'src'); setupCombo('dst', 'dst');
+$('#swap').onclick = () => { [S.src, S.dst] = [S.dst, S.src]; $('#src').value = S.src; $('#dst').value = S.dst; scheduleQuery(0); };
+function renderSamples() {
+  $('#samples').innerHTML = ((S.net.samples || []).map(([a, b]) =>
+    `<button class="pill" data-a="${esc(a)}" data-b="${esc(b)}">${esc(a)} → ${esc(b)}</button>`)).join('');
+}
+$('#samples').addEventListener('click', e => {
+  const b = e.target.closest('.pill'); if (!b) return;
+  S.src = b.dataset.a; S.dst = b.dataset.b; $('#src').value = S.src; $('#dst').value = S.dst; scheduleQuery(0);
+});
+
+/* ------------------------------------------------------------------ closures list */
+function renderRouteControls() {
+  const tiers = S.net.tiers;
+  const showTierPills = !S.net.custom && tiers.length > 1;
+  $('#tier-pills').innerHTML = (showTierPills ? ['All', ...tiers.map(t => t.id)] : ['All'])
+    .map(t => `<span class="pill ${S.tier === t ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</span>`).join('');
+  $('#legend').innerHTML = tiers.map(t => `<span class="cursor-pointer tier-leg ${S.hiddenTiers.has(t.id) ? 'opacity-30' : ''}" data-t="${esc(t.id)}" title="${esc(t.name)} — click to show/hide on map"><span class="inline-block w-3 h-[3px] align-middle mr-1" style="background:${t.color}"></span>${esc(t.label)}</span>`).join('');
+  renderRouteList();
+}
+function filteredRoutes() {
+  const q = S.search.trim().toLowerCase();
+  return S.net.routes.filter(r => (S.tier === 'All' || r.tier === S.tier) && (!q || r._hay.includes(q) || (!r.stops && r.name.toLowerCase().includes(q))));
+}
+function renderRouteList() {
+  const rs = filteredRoutes();
+  $('#route-list').innerHTML = rs.map(r => {
+    const off = S.inactive.has(r.name);
+    return `<div class="rt flex items-center gap-2 rounded-lg px-2 py-1.5 border ${off ? 'border-rose-900 bg-rose-950/30' : 'border-slate-800 bg-slate-900/40'} hover:border-slate-600" data-r="${esc(r.name)}">
+      <span class="h-6 w-1.5 rounded-full flex-none" style="background:${r.color}"></span>
+      <div class="min-w-0 flex-1"><div class="font-mono text-sm font-bold ${off ? 'text-rose-300 line-through' : ''}">${esc(r.name)}</div>
+      <div class="text-[10px] text-slate-500 truncate">${esc(r.first)} ↔ ${esc(r.last)} · ${r.stop_count} stops</div></div>
+      <span class="text-[10px] ${off ? 'text-rose-400' : 'text-emerald-400'} w-16 text-right">${off ? 'Suspended' : 'Active'}</span>
+      <button class="switch ${off ? '' : 'on'}" role="switch" aria-checked="${!off}" aria-label="Toggle ${esc(r.name)}"></button></div>`;
+  }).join('') || '<div class="text-xs text-slate-500 p-2">No routes match.</div>';
+  $('#closure-count').innerHTML = `<b class="${S.inactive.size ? 'text-rose-300' : 'text-emerald-300'}">${S.inactive.size}</b> suspended · ${rs.length}/${S.net.routes.length} shown`;
+}
+$('#route-search').addEventListener('input', e => { S.search = e.target.value; renderRouteList(); });
+$('#tier-pills').addEventListener('click', e => { const p = e.target.closest('.pill'); if (!p) return; S.tier = p.dataset.t; renderRouteControls(); });
+$('#legend').addEventListener('click', e => {
+  const l = e.target.closest('.tier-leg'); if (!l) return;
+  const t = l.dataset.t; S.hiddenTiers.has(t) ? S.hiddenTiers.delete(t) : S.hiddenTiers.add(t);
+  renderRouteControls(); styleRoutes();
+});
+$('#route-list').addEventListener('click', e => {
+  const row = e.target.closest('.rt'); if (!row || !e.target.closest('.switch, .rt')) return;
+  const n = row.dataset.r; S.inactive.has(n) ? S.inactive.delete(n) : S.inactive.add(n);
+  afterClosureChange(false);
+});
+$('#route-list').addEventListener('mouseover', e => { const row = e.target.closest('.rt'); highlightRoute(row ? row.dataset.r : null); });
+$('#route-list').addEventListener('mouseleave', () => highlightRoute(null));
+$('#suspend-shown').onclick = () => { filteredRoutes().forEach(r => S.inactive.add(r.name)); afterClosureChange(false); };
+$('#resume-shown').onclick = () => { filteredRoutes().forEach(r => S.inactive.delete(r.name)); afterClosureChange(false); };
+function afterClosureChange(scroll) {
+  const top = $('#route-list').scrollTop;
+  renderRouteList(); $('#route-list').scrollTop = scroll ? 0 : top;
+  renderScenarios(); styleRoutes(); scheduleQuery(0);
+}
+
+/* ------------------------------------------------------------------ query + result */
+function scheduleQuery(delay) { clearTimeout(S.queryTimer); S.queryTimer = setTimeout(runQuery, delay); }
+async function runQuery() {
+  const token = ++S.queryToken;
+  if (!S.src.trim() || !S.dst.trim()) { S.journey = null; S.baseline = null; renderResult(); drawJourney(); return; }
+  const body = (inactive) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ network_id: S.net.id, source: S.src, destination: S.dst, inactive_routes: inactive }) });
+  try {
+    const [res, base] = await Promise.all([
+      api('/api/query', body([...S.inactive])),
+      S.inactive.size ? api('/api/query', body([])) : Promise.resolve(null)]);
+    if (token !== S.queryToken) return;
+    S.journey = res; S.baseline = base; renderResult(); drawJourney(true);
+  } catch (ex) {
+    $('#result').innerHTML = `<div class="card p-3 text-rose-300 text-sm">⚠ ${esc(ex.message)}</div>`;
+  }
+}
+function tile(label, value, sub, cls) {
+  return `<div class="card p-3 text-center"><div class="text-[10px] uppercase tracking-wider text-slate-500">${label}</div>
+    <div class="text-3xl font-black leading-9 ${cls}">${value}</div><div class="text-[10px] text-slate-500">${sub}</div></div>`;
+}
+function renderResult() {
+  const j = S.journey, box = $('#result');
+  if (!j) { box.innerHTML = '<div class="card p-4 text-sm text-slate-500">Pick a source and destination to see the journey.</div>'; return; }
+  const ms = fmtMs(j.execution_ms);
+  const stats = j.stats ? `explored ${j.stats.routes_visited} routes · expanded ${j.stats.stops_expanded} stops` : '';
+  if (j.status === 'no_journey') {
+    const hints = { unknown_stop: 'Check the spelling — stop names are matched case-insensitively.',
+      disconnected: 'These stops live in disconnected parts of the network.',
+      inactive_routes: 'Reactivate a suspended route to restore a path.' };
+    box.innerHTML = `<div class="card p-4 border-rose-700/70 bg-rose-950/30 fade-in">
+      <div class="flex items-center gap-2 text-rose-300 font-bold text-lg">⛔ No valid journey exists</div>
+      <div class="text-sm text-rose-200/80 mt-1">${esc(j.message.replace(/^No valid journey exists - ?/, ''))}</div>
+      <div class="text-xs text-slate-400 mt-1">${esc(hints[j.reason] || '')}</div>
+      <div class="grid grid-cols-3 gap-2 mt-3">${tile('Buses', j.buses, 'sentinel', 'text-rose-400')}${tile('Transfers', '–', '', 'text-slate-500')}${tile('Query ms', ms, 'pre-indexed', 'text-cyan-300')}</div>
+      <div class="text-[10px] text-slate-500 mt-2">${stats}</div></div>`;
+    return;
+  }
+  if (j.status === 'same_stop') {
+    box.innerHTML = `<div class="card p-4 border-emerald-700/70 bg-emerald-950/20 fade-in">
+      <div class="text-emerald-300 font-bold text-lg">✅ You're already here</div>
+      <div class="text-sm text-slate-300 mt-1">${esc(j.message)}</div>
+      <div class="grid grid-cols-3 gap-2 mt-3">${tile('Buses Boarded', 0, 'zero-bus journey', 'text-emerald-300')}${tile('Transfers', 0, '', 'text-slate-400')}${tile('Query ms', ms, 'pre-indexed', 'text-cyan-300')}</div></div>`;
+    return;
+  }
+  let impact = '';
+  const b = S.baseline;
+  if (b) {
+    if (b.buses === j.buses && b.routes.join() === j.routes.join()) impact = `<span class="text-emerald-300">Closures don't affect this journey.</span>`;
+    else if (b.buses > 0 && j.buses > b.buses) impact = `Impact: <b class="text-rose-300">${b.buses} → ${j.buses} buses</b> <span class="text-slate-500">(was ${esc(b.routes.join(' → '))})</span>`;
+    else if (b.buses > 0) impact = `Rerouted: <span class="text-amber-300">${esc(b.routes.join(' → '))}</span> is closed → <b>${esc(j.routes.join(' → '))}</b> (same bus count)`;
+  }
+  const steps = j.steps.map((s, i) => {
+    const kind = i === 0 ? 'board' : (i === j.steps.length - 1 ? 'arrive' : 'change');
+    const at = s.lastIndexOf(' at ');
+    const head = at > 0 ? esc(s.slice(0, at + 4)) : esc(s);
+    const stop = at > 0 ? esc(s.slice(at + 4)) : '';
+    const leg = j.legs[i];
+    const color = { board: '#34d399', change: '#fbbf24', arrive: '#22d3ee' }[kind];
+    const icon = { board: '🚌', change: '⇄', arrive: '🏁' }[kind];
+    const legHtml = leg ? `<details class="mt-1"><summary class="text-[11px] text-slate-400 cursor-pointer select-none"><span class="inline-block rounded px-1.5 font-mono font-bold text-slate-950" style="background:${(S.routeMap[leg.route] || {}).color || '#38bdf8'}">${esc(leg.route)}</span> ride ${leg.hops} stop${leg.hops === 1 ? '' : 's'} → ${esc(leg.alight)}</summary>
+        <div class="text-[11px] text-slate-500 leading-5 mt-1 pl-1">${leg.stops.map(esc).join(' <span class="text-slate-700">›</span> ')}</div></details>` : '';
+    return `<li class="relative pl-8 pb-4 last:pb-0"><span class="absolute left-0 top-0 h-6 w-6 rounded-full grid place-items-center text-xs" style="background:${color}22;border:1.5px solid ${color}">${icon}</span>
+      <div class="text-sm">${head}<b style="color:${kind === 'change' ? '#fcd34d' : '#f8fafc'}" class="${kind === 'change' ? 'bg-amber-400/10 rounded px-1' : ''}">${stop}</b></div>${legHtml}</li>`;
+  }).join('');
+  box.innerHTML = `<div class="card p-4 fade-in" style="box-shadow:0 0 30px -12px #22d3ee">
+    <div class="flex items-center justify-between"><div class="font-bold text-cyan-200">Recommended journey</div>
+      <div class="text-[10px] text-slate-500">${j.buses === 1 ? 'direct' : 'minimum buses ✓'}</div></div>
+    <div class="text-sm text-slate-300 mt-0.5">${esc(j.message)}</div>
+    <div class="grid grid-cols-3 gap-2 mt-3">
+      ${tile('Buses Boarded', j.buses, j.routes.map(esc).join(' → '), 'text-emerald-300')}
+      ${tile('Transfers', j.transfers.length, j.transfers.length ? j.transfers.map(esc).join(', ') : 'none', 'text-amber-300')}
+      ${tile('Query Time (ms)', ms, 'pre-indexed BFS', 'text-cyan-300')}</div>
+    ${impact ? `<div class="text-xs mt-3 rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2">${impact}</div>` : ''}
+    <ol class="mt-4 border-slate-700">${steps}</ol>
+    <div class="text-[10px] text-slate-500 mt-3 font-mono">${stats}</div></div>`;
+}
+
+/* ------------------------------------------------------------------ map */
+const map = $('#map'), vp = $('#viewport');
+let mapW = 800, mapH = 600;
+function buildMap() {
+  const net = S.net;
+  ['#l-backdrop', '#l-routes', '#l-journey', '#l-stops', '#l-halos', '#l-labels'].forEach(s => $(s).replaceChildren());
+  S.routeEls = {}; S.stopEls = {};
+  // backdrop: region captions + geography (BMTC)
+  const bd = $('#l-backdrop');
+  if (net.backdrop) {
+    net.backdrop.landmarks.forEach(l => {
+      el('ellipse', { cx: l.cx, cy: l.cy, rx: l.rx, ry: l.ry, fill: l.kind === 'lake' ? '#0ea5e9' : '#16a34a', opacity: l.kind === 'lake' ? .28 : .2, stroke: l.kind === 'lake' ? '#38bdf8' : '#4ade80', 'stroke-opacity': .3 }, bd);
+      const t = el('text', { x: l.cx, y: l.cy + l.ry + 10, class: 'bd-lbl' }, bd); t.textContent = l.label;
+    });
+    el('polyline', { points: net.backdrop.orr.map(p => p.join(',')).join(' '), fill: 'none', stroke: '#475569', 'stroke-width': 10, opacity: .22, 'stroke-linejoin': 'round', 'stroke-dasharray': '2 10', 'stroke-linecap': 'round' }, bd);
+    const o = el('text', { x: 1000, y: 330, class: 'bd-lbl' }, bd); o.textContent = 'Outer Ring Road';
+    net.backdrop.metro.forEach(m => el('polyline', { points: m.points.map(p => p.join(',')).join(' '), fill: 'none', stroke: m.color, 'stroke-width': 7, opacity: .16, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, bd));
+    const cent = {};
+    net.stops.forEach(s => { const r = net.stop_meta[s.name]?.region; if (!r) return; (cent[r] = cent[r] || []).push(s); });
+    Object.entries(cent).forEach(([r, ss]) => {
+      const x = ss.reduce((a, s) => a + s.x, 0) / ss.length, y = ss.reduce((a, s) => a + s.y, 0) / ss.length;
+      const t = el('text', { x, y, class: 'bd-text' }, bd); t.textContent = r.toUpperCase();
+    });
+    const n = el('text', { x: 60, y: 60, fill: '#475569', 'font-size': 26, 'font-weight': 700 }, bd); n.textContent = '↑ N';
+  }
+  // routes
+  if (net.render_mode === 'full') {
+    const g = $('#l-routes');
+    net.routes.forEach(r => {
+      const pts = r.stops.map(s => S.stopMap[s]).filter(Boolean).map(s => s.x + ',' + s.y).join(' ');
+      const p = el('polyline', { points: pts, class: 'route', 'data-r': r.name, 'data-tier': r.tier, style: `--c:${r.color}` }, g);
+      el('title', {}, p).textContent = `${r.name} · ${r.first} ↔ ${r.last}`;
+      S.routeEls[r.name] = p;
+    });
+  }
+  // stops
+  const sg = $('#l-stops'), many = net.stops.length > 400;
+  net.stops.forEach(s => {
+    const hub = s.degree >= S.hubDeg;
+    const c = el('circle', { cx: s.x, cy: s.y, class: 'stop' + (hub ? ' hub' : ''), 'data-s': s.name, style: `--rs:${hub ? (many ? 3.2 : 5.5) : (many ? 1.6 : 3.4)}px` }, sg);
+    S.stopEls[s.name] = c;
+  });
+  styleRoutes();
+}
+function styleRoutes() {
+  for (const n in S.routeEls) {
+    const e = S.routeEls[n];
+    e.classList.toggle('suspended', S.inactive.has(n));
+    e.classList.toggle('hidden-tier', S.hiddenTiers.has(e.dataset.tier));
+  }
+}
+function highlightRoute(name) {
+  if (S.hlName && S.routeEls[S.hlName]) S.routeEls[S.hlName].classList.remove('hl');
+  S.hlName = name;
+  if (name && S.routeEls[name]) { S.routeEls[name].classList.add('hl'); S.routeEls[name].parentNode.appendChild(S.routeEls[name]); }
+}
+const LEG_COLORS = ['#22d3ee', '#34d399', '#a3e635', '#67e8f9', '#6ee7b7'];
+function drawJourney(fit) {
+  const jl = $('#l-journey'), hl = $('#l-halos');
+  jl.replaceChildren(); hl.replaceChildren();
+  Object.values(S.stopEls).forEach(e => e.classList.remove('onj'));
+  S.jStops = [];
+  const j = S.journey;
+  map.classList.toggle('dim', !!(j && j.legs && j.legs.length));
+  $('#z-journey').classList.toggle('hidden', !(j && j.legs && j.legs.length));
+  if (!j || !j.legs || !j.legs.length) {
+    // 0-bus journey: just ring the stop
+    if (j && j.status === 'same_stop' && S.stopMap[j.source]) { const s = S.stopMap[j.source]; el('circle', { cx: s.x, cy: s.y, class: 'halo src' }, hl); S.jStops = [{ name: j.source, role: 'src' }]; }
+    scheduleLabels(); return;
+  }
+  j.legs.forEach((leg, i) => {
+    const pts = leg.stops.map(n => S.stopMap[n]).filter(Boolean).map(s => s.x + ',' + s.y).join(' ');
+    const col = LEG_COLORS[i % LEG_COLORS.length];
+    el('polyline', { points: pts, class: 'journey-glow', stroke: col }, jl);
+    el('polyline', { points: pts, class: 'journey-line', stroke: col }, jl);
+    el('polyline', { points: pts, class: 'journey-flow' }, jl);
+    leg.stops.forEach(n => S.stopEls[n] && S.stopEls[n].classList.add('onj'));
+  });
+  const roles = {};
+  S.jStops = [];
+  j.legs.forEach(l => l.stops.forEach(n => { if (!roles[n]) { roles[n] = 'via'; S.jStops.push({ name: n, role: 'via' }); } }));
+  const setRole = (n, r) => { const o = S.jStops.find(x => x.name === n); if (o) o.role = r; };
+  j.transfers.forEach(n => setRole(n, 'xfer')); setRole(j.source, 'src'); setRole(j.destination, 'dst');
+  S.jStops.filter(x => x.role !== 'via').forEach(x => {
+    const s = S.stopMap[x.name]; if (!s) return;
+    el('circle', { cx: s.x, cy: s.y, class: 'halo ' + x.role }, hl);
+    el('circle', { cx: s.x, cy: s.y, class: 'halo-core', fill: '#020617', stroke: { src: '#34d399', dst: '#22d3ee', xfer: '#fbbf24' }[x.role] }, hl);
+  });
+  Object.keys(S.stopEls).length && S.jStops.forEach(x => S.stopEls[x.name] && S.stopEls[x.name].parentNode.appendChild(S.stopEls[x.name]));
+  if (fit) fitJourney();
+  scheduleLabels();
+}
+
+/* ---- view transform ---- */
+function applyView() {
+  const v = S.view;
+  vp.setAttribute('transform', `translate(${v.tx} ${v.ty}) scale(${v.k})`);
+  map.style.setProperty('--inv', 1 / v.k);
+  $('#zoom-ind').textContent = `zoom ${(v.k / S.fitK * 100).toFixed(0)}%`;
+  scheduleLabels();
+}
+function boundsOf(pts, pad = 60) {
+  if (!pts.length) return { x0: 0, y0: 0, x1: 1200, y1: 1000 };
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  pts.forEach(p => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); });
+  return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+}
+function viewFor(b, maxK = 1e9) {
+  const w = Math.max(b.x1 - b.x0, 40), h = Math.max(b.y1 - b.y0, 40);
+  const top = 76, availH = Math.max(mapH - top, 100);          // keep clear of the title card
+  const k = Math.min(mapW / w, availH / h, maxK);
+  return { k, tx: (mapW - w * k) / 2 - b.x0 * k, ty: top + (availH - h * k) / 2 - b.y0 * k };
+}
+let anim = null;
+function tweenTo(t, animate = true) {
+  cancelAnimationFrame(anim);
+  if (!animate) { S.view = t; applyView(); return; }
+  const a = { ...S.view }, t0 = performance.now(), D = 450;
+  const step = now => {
+    const p = Math.min(1, (now - t0) / D), e = 1 - Math.pow(1 - p, 3);
+    S.view = { k: a.k + (t.k - a.k) * e, tx: a.tx + (t.tx - a.tx) * e, ty: a.ty + (t.ty - a.ty) * e };
+    applyView(); if (p < 1) anim = requestAnimationFrame(step);
+  };
+  anim = requestAnimationFrame(step);
+}
+function fitView(animate = true) {
+  const t = viewFor(boundsOf(S.net.stops, 50));
+  S.fitK = t.k; tweenTo(t, animate);
+}
+function fitJourney() {
+  if (!S.jStops.length) return;
+  const pts = S.jStops.map(x => S.stopMap[x.name]).filter(Boolean);
+  tweenTo(viewFor(boundsOf(pts, 70), S.fitK * 6));
+}
+function zoomAt(f, mx = mapW / 2, my = mapH / 2) {
+  const v = S.view, k = Math.min(Math.max(v.k * f, S.fitK * 0.5), S.fitK * 40);
+  const r = k / v.k;
+  S.view = { k, tx: mx - (mx - v.tx) * r, ty: my - (my - v.ty) * r }; applyView();
+}
+$('#z-in').onclick = () => zoomAt(1.5); $('#z-out').onclick = () => zoomAt(1 / 1.5);
+$('#z-fit').onclick = () => fitView(true); $('#z-journey').onclick = fitJourney;
+map.addEventListener('wheel', e => {
+  e.preventDefault(); cancelAnimationFrame(anim);
+  const r = map.getBoundingClientRect();
+  zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0016)), e.clientX - r.left, e.clientY - r.top);
+}, { passive: false });
+let drag = null;
+map.addEventListener('pointerdown', e => {
+  cancelAnimationFrame(anim);
+  drag = { x: e.clientX, y: e.clientY, tx: S.view.tx, ty: S.view.ty, moved: false, target: e.target, id: e.pointerId };
+});
+map.addEventListener('pointermove', e => {
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) > 4) { drag.moved = true; map.classList.add('dragging'); map.setPointerCapture(drag.id); hideTip(); }
+    if (drag.moved) { S.view.tx = drag.tx + dx; S.view.ty = drag.ty + dy; applyView(); }
+  }
+  if (tipFor) positionTip(e);
+});
+map.addEventListener('pointerup', e => {
+  if (drag && !drag.moved) {
+    const n = drag.target.dataset && drag.target.dataset.s;
+    if (n) { if (e.shiftKey) { S.dst = n; $('#dst').value = n; } else { S.src = n; $('#src').value = n; } scheduleQuery(0); }
+  }
+  map.classList.remove('dragging'); drag = null;
+});
+map.addEventListener('pointercancel', () => { map.classList.remove('dragging'); drag = null; });
+/* tooltip */
+let tipFor = null; const tip = $('#tip');
+map.addEventListener('pointerover', e => {
+  const n = e.target.dataset && e.target.dataset.s; if (!n || drag?.moved) return;
+  tipFor = n; S.hover = n;
+  const s = S.stopMap[n], meta = (S.net.stop_meta || {})[n];
+  const rs = S.stopRoutes[n] ? [...S.stopRoutes[n]] : null;
+  tip.innerHTML = `<div class="font-semibold text-slate-100">${esc(n)}</div>` +
+    (meta ? `<div class="text-slate-400">${esc(meta.region)} · ${esc(meta.zone)} zone</div>` : '') +
+    `<div class="text-slate-400 mt-1">${s.degree} route${s.degree === 1 ? '' : 's'}${rs ? ': <span class="font-mono text-cyan-300">' + rs.slice(0, 18).map(esc).join(' ') + (rs.length > 18 ? ' …' : '') + '</span>' : ''}</div>`;
+  tip.classList.remove('hidden'); positionTip(e); scheduleLabels();
+});
+map.addEventListener('pointerout', e => { if (e.target.dataset && e.target.dataset.s) hideTip(); });
+function hideTip() { tipFor = null; S.hover = null; tip.classList.add('hidden'); scheduleLabels(); }
+function positionTip(e) {
+  const r = $('#map-wrap').getBoundingClientRect();
+  let x = e.clientX - r.left + 14, y = e.clientY - r.top + 14;
+  x = Math.min(x, r.width - tip.offsetWidth - 8); y = Math.min(y, r.height - tip.offsetHeight - 8);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+
+/* ---- label decluttering (screen-space, greedy with collision grid) ---- */
+let labelRaf = 0;
+function scheduleLabels() { if (!labelRaf) labelRaf = requestAnimationFrame(() => { labelRaf = 0; drawLabels(); }); }
+function drawLabels() {
+  const g = $('#l-labels'); g.replaceChildren();
+  if (!S.net) return;
+  const v = S.view, rel = v.k / S.fitK, N = S.sortedStops.length, lite = N > 400;
+  const allowed = Math.min(N, Math.ceil(N * Math.min(1, (lite ? 0.012 : 0.15) * Math.pow(rel, lite ? 2.3 : 1.35))));
+  const cap = lite ? 160 : 400;
+  const placed = [], grid = new Map(), CELL = 60;
+  const hit = b => {
+    for (let gx = Math.floor(b.x / CELL); gx <= Math.floor((b.x + b.w) / CELL); gx++)
+      for (let gy = Math.floor(b.y / CELL); gy <= Math.floor((b.y + b.h) / CELL); gy++) {
+        const arr = grid.get(gx + ',' + gy); if (!arr) continue;
+        for (const o of arr) if (b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y) return true;
+      }
+    return false;
+  };
+  const add = b => {
+    for (let gx = Math.floor(b.x / CELL); gx <= Math.floor((b.x + b.w) / CELL); gx++)
+      for (let gy = Math.floor(b.y / CELL); gy <= Math.floor((b.y + b.h) / CELL); gy++) {
+        const k = gx + ',' + gy; (grid.get(k) || grid.set(k, []).get(k)).push(b);
+      }
+  };
+  const tryPlace = (s, cls, force) => {
+    const sx = s.x * v.k + v.tx, sy = s.y * v.k + v.ty;
+    if (sx < -20 || sy < -20 || sx > mapW + 20 || sy > mapH + 20) return false;
+    const w = s.name.length * (cls.includes('jl') || cls.includes('hubl') ? 6.9 : 6.1) + 6, h = 14;
+    const spots = [[sx + 8, sy - 7], [sx - 8 - w, sy - 7], [sx - w / 2, sy - 22], [sx - w / 2, sy + 9]];
+    for (const [x, y] of spots) {
+      const b = { x, y, w, h };
+      if (!force && hit(b)) continue;
+      add(b);
+      const t = el('text', { x: x + 3, y: y + 11, class: 'lbl ' + cls }, g); t.textContent = s.name;
+      return true;
+    }
+    return false;
+  };
+  const done = new Set();
+  // 1) journey stops always labelled
+  const jOrder = [...(S.jStops || [])].sort((a, b) => (a.role === 'via') - (b.role === 'via'));
+  jOrder.forEach(x => { const s = S.stopMap[x.name]; if (s && tryPlace(s, 'jl' + (x.role === 'xfer' ? ' xfer' : ''), x.role !== 'via')) done.add(x.name); });
+  // 2) hovered stop
+  if (S.hover && S.stopMap[S.hover] && !done.has(S.hover)) { tryPlace(S.stopMap[S.hover], 'hubl', true); done.add(S.hover); }
+  // 3) everything else by importance, thinning out at low zoom
+  let count = 0;
+  for (let i = 0; i < allowed && count < cap; i++) {
+    const s = S.sortedStops[i]; if (done.has(s.name)) continue;
+    if (tryPlace(s, s.degree >= S.hubDeg ? 'hubl' : '', false)) count++;
+  }
+}
+
+/* ---- sizing ---- */
+new ResizeObserver(() => {
+  const r = $('#map-wrap').getBoundingClientRect();
+  const first = mapW === 800 && mapH === 600;
+  mapW = r.width; mapH = r.height;
+  map.setAttribute('viewBox', `0 0 ${mapW} ${mapH}`);
+  if (S.net) { if (first) fitView(false); else applyView(); }
+}).observe($('#map-wrap'));
+
+init().catch(ex => { document.body.insertAdjacentHTML('beforeend', `<div class="fixed bottom-4 left-4 rounded-lg bg-rose-900 p-3 text-sm">Failed to load: ${esc(ex.message)}</div>`); });
+</script>
+</body>
+</html>
